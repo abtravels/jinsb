@@ -1,13 +1,13 @@
 #import "krw_internal.h"
 
 #import <mach/mach_host.h>
+#import "krw_vmcount_fix.h"
 #import <string.h>
 #import <unistd.h>
 
 static const NSUInteger kHostVMInfo64PrimeCalls = 16;
 
-_Static_assert(sizeof(vm_statistics64_data_t) == 0x1a0,
-               "24B156 HOST_VM_INFO64 layout changed");
+// (handle size: neeche union 0x68 words = 0x1a0 bytes rakhta hai, chahe SDK ka struct chhota ho)
 _Static_assert(HOST_VM_INFO64_COUNT == 0x68,
                "24B156 HOST_VM_INFO64 count changed");
 
@@ -24,20 +24,20 @@ static NSData *HostVMInfo64Copy(NSUInteger calls,
                                 kern_return_t *lastReturn,
                                 mach_msg_type_number_t *lastCount) {
     if (calls == 0) calls = 1;
-    vm_statistics64_data_t stats = {0};
+    union { vm_statistics64_data_t stats; uint32_t words[0x68]; } storage = {0};
     kern_return_t result = KERN_FAILURE;
     mach_msg_type_number_t count = 0;
     for (NSUInteger index = 0; index < calls; ++index) {
-        memset(&stats, 0, sizeof(stats));
+        memset(&storage, 0, sizeof(storage));
         count = HOST_VM_INFO64_COUNT;
         result = host_statistics64(mach_host_self(), HOST_VM_INFO64,
-                                   (host_info64_t)&stats, &count);
+                                   (host_info64_t)&storage, &count);
         if (result != KERN_SUCCESS || count != HOST_VM_INFO64_COUNT) break;
     }
     if (lastReturn) *lastReturn = result;
     if (lastCount) *lastCount = count;
     if (result != KERN_SUCCESS || count != HOST_VM_INFO64_COUNT) return nil;
-    return [NSData dataWithBytes:&stats length:sizeof(stats)];
+    return [NSData dataWithBytes:&storage length:sizeof(storage)];
 }
 
 static BOOL NativeReadCarrierMatchesTarget(

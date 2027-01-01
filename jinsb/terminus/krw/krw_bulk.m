@@ -4,6 +4,7 @@
 #import <mach/mach.h>
 #import <mach/mach_host.h>
 #import <mach/mach_time.h>
+#import "krw_vmcount_fix.h"
 #import <string.h>
 #import <unistd.h>
 

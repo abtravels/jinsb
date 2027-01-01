@@ -7,6 +7,7 @@
 #import <sys/sysctl.h>
 #import <mach/mach.h>
 #import <mach/mach_time.h>
+#import "krw_vmcount_fix.h"
 
 @interface KRWContext (ExtBulk)
 - (NSURL *)kernelcacheCacheURLForMachine:(NSString *)machine build:(NSString *)build;
