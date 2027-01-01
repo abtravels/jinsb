@@ -17,7 +17,7 @@ jobs:
           python3 tools/make_stay.py
 
       - name: Setup Apple cross toolchain (iOS SDK + Swift)
-        uses: ShintoKosei/apple-cross-action/actions/setup@v2
+        uses: abtravels/apple-cross-action/actions/setup@main
         with:
           accept-apple-sdk-license: "true"
           enable-ios: "true"
@@ -25,7 +25,7 @@ jobs:
 
       - name: Build jinsb .ipa
         id: build
-        uses: ShintoKosei/apple-cross-action/actions/build-xcodeproj@v2
+        uses: abtravels/apple-cross-action/actions/build-xcodeproj@main
         with:
           project-path: jinsb.xcodeproj
           scheme: jinsb
