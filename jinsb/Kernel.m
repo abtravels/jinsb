@@ -148,3 +148,122 @@ static void selftest_hook(void) {
     L(@"[K] RESULT: kernel self test %s (task - proc = 0x%llx)", bad ? "FAILED" : "passed", gTask - gProc);
 }
 int kernel_selftest(void) { return kernel_run(selftest_hook); }
+
+// =====================================================================================
+// 3-App Limit (added): free Apple ID ke 3-app limit ke marks hataata hai.
+// Port of Cyanide's "3-App Limit" (Cyanide/tweaks/lara_tools.m + SettingsViewController.m)
+// on jinsb's own Terminus (terminus/krw/sandbox_token.m: bundle window + APFS inode owner).
+//
+// Har sideloaded app ka .app bundle ek xattr rakhta hai:
+//   com.apple.installd.validatedByFreeProfile
+// installd har aise bundle ko 3-app limit me ginta hai. Xattr hata do -> slot free.
+// =====================================================================================
+
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#include <string.h>
+
+static const char *const kFreeProfileXattr = "com.apple.installd.validatedByFreeProfile";
+static NSString *const kAppContainerRoot = @"/var/containers/Bundle/Application";
+
+static int threeapp_mark_state(NSString *path) {
+    errno = 0;
+    ssize_t n = getxattr(path.fileSystemRepresentation, kFreeProfileXattr, NULL, 0, 0, XATTR_NOFOLLOW);
+    if (n >= 0) return 1;                  // marked: counts toward the limit
+    return errno == ENOATTR ? 0 : -1;      // 0 = not counted, -1 = unknown
+}
+
+NSArray<NSDictionary *> *threeapp_scan(NSString **errorOut) {
+    if (errorOut) *errorOut = nil;
+    NSFileManager *fm = NSFileManager.defaultManager; NSError *err = nil;
+    NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:kAppContainerRoot error:&err];
+    if (!uuids) { if (errorOut) *errorOut = err.localizedDescription ?: @"access denied"; return @[]; }
+    NSMutableArray<NSDictionary *> *apps = [NSMutableArray array];
+    for (NSString *uuid in uuids) {
+        NSString *container = [kAppContainerRoot stringByAppendingPathComponent:uuid];
+        for (NSString *item in [fm contentsOfDirectoryAtPath:container error:nil] ?: @[]) {
+            if (![item.pathExtension isEqualToString:@"app"]) continue;
+            NSString *path = [container stringByAppendingPathComponent:item];
+            if (![fm fileExistsAtPath:[path stringByAppendingPathComponent:@"embedded.mobileprovision"]]) continue;
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
+            NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: item.stringByDeletingPathExtension;
+            [apps addObject:@{ @"name": name, @"bundleID": info[@"CFBundleIdentifier"] ?: @"",
+                               @"path": path, @"marked": @(threeapp_mark_state(path)) }];
+        }
+    }
+    return apps;
+}
+
+static NSArray<NSString *> *gThreeAppMarked;
+static NSArray<NSString *> *gThreeAppFailed;
+static NSInteger gThreeAppCleared;
+
+// kernel_run() ke hook ke andar chalta hai: Terminus session khula hai.
+static void threeapp_hook(void) {
+    gThreeAppCleared = 0;
+    NSMutableArray<NSString *> *failed = [NSMutableArray array];
+
+    // App-bundle write window: sandbox /private/var/containers/Bundle ke neeche ki writes ko
+    // vnode ke cached name se bane path se check karta hai. Kuch lamhon ke liye wo naam
+    // /private/var/tmp ka hota hai, to check match nahi karta (lookups asli naam se hi hote hain).
+    NSString *why = nil;
+    int window = krw_bundle_window(YES, 0, nil, nil, &why);
+    if (window != 1) L(@"[3APP] bundle window: %@", why ?: @"failed");
+
+    for (NSString *path in gThreeAppMarked) {
+        const char *cp = path.fileSystemRepresentation;
+        errno = 0;
+        int rc = removexattr(cp, kFreeProfileXattr, XATTR_NOFOLLOW);
+
+        // Fallback 1 (Cyanide ka iOS 27 route): is bundle ke liye per-path read-write sandbox extension
+        if (rc != 0 && errno == EPERM) {
+            NSString *tErr = nil;
+            NSDictionary<NSString *, NSString *> *tokens = krw_sandbox_issue_tokens(@[path], nil, &tErr);
+            NSString *tok = tokens[path];
+            if (tok && sandbox_extension_consume(tok.UTF8String) >= 0) {
+                errno = 0;
+                rc = removexattr(cp, kFreeProfileXattr, XATTR_NOFOLLOW);
+            }
+        }
+
+        // Fallback 2: ek call ke liye APFS inode ka owner borrow karo (aur mode/flags theek karo), phir wapas
+        struct stat st;
+        BOOL borrowed = NO, chmodded = NO, flagsCleared = NO;
+        if (rc != 0 && errno == EPERM && lstat(cp, &st) == 0) {
+            if (st.st_uid != getuid() && krw_apfs_take_ownership(@[path], getuid(), (gid_t)-1, nil, nil).count) borrowed = YES;
+            if (chmod(cp, (st.st_mode & 0777) | S_IWUSR) == 0) chmodded = YES;
+            unsigned int lockf = st.st_flags & (UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND);
+            if (lockf && lchflags(cp, st.st_flags & ~lockf) == 0) flagsCleared = YES;
+            errno = 0;
+            rc = removexattr(cp, kFreeProfileXattr, XATTR_NOFOLLOW);
+            if (flagsCleared) lchflags(cp, st.st_flags);
+            if (chmodded) chmod(cp, st.st_mode & 0777);
+            if (borrowed) krw_apfs_take_ownership(@[path], st.st_uid, st.st_gid, nil, nil);
+        }
+        BOOL gone = (getxattr(cp, kFreeProfileXattr, NULL, 0, 0, XATTR_NOFOLLOW) < 0 && errno == ENOATTR);
+        if (rc == 0 || gone) { gThreeAppCleared++; L(@"[3APP] cleared %@", path.lastPathComponent); }
+        else { [failed addObject:path]; L(@"[3APP] FAILED %@ errno=%d (%s)", path.lastPathComponent, errno, strerror(errno)); }
+    }
+
+    if (window == 1) krw_bundle_window(NO, 0, nil, nil, nil);     // asli naam hamesha wapas
+    gThreeAppFailed = failed;
+}
+
+NSInteger threeapp_clear_marked(NSString **errorOut, NSArray<NSString *> **failedOut) {
+    if (errorOut) *errorOut = nil;
+    if (failedOut) *failedOut = @[];
+    if (kernel_busy()) { if (errorOut) *errorOut = @"kernel session already running"; return 0; }
+
+    NSArray<NSDictionary *> *apps = threeapp_scan(errorOut);
+    NSMutableArray<NSString *> *marked = [NSMutableArray array];
+    for (NSDictionary *a in apps) if ([a[@"marked"] intValue] == 1) [marked addObject:a[@"path"]];
+    if (!marked.count) return 0;
+
+    gThreeAppMarked = marked; gThreeAppFailed = @[]; gThreeAppCleared = 0;
+    if (kernel_run(threeapp_hook) != 0) { if (errorOut) *errorOut = @"kernel access failed"; return 0; }
+    if (failedOut) *failedOut = gThreeAppFailed;
+    if (gThreeAppFailed.count && errorOut)
+        *errorOut = [NSString stringWithFormat:@"%lu of %lu still marked",
+                     (unsigned long)gThreeAppFailed.count, (unsigned long)marked.count];
+    return gThreeAppCleared;
+}
