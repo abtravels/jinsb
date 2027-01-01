@@ -1,58 +1,49 @@
-name: Build unsigned IPA
+name: Build unsigned IPA (jinsb + 3-App Limit)
 
 on:
   push:
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: macos-latest
+  build-ipa:
+    name: jinsb unsigned IPA (zero Mac, apple-cross-action)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Show Xcode version
-        run: xcodebuild -version
 
       - name: Prepare generated sources (default source + stay.json)
         run: |
           python3 tools/make_source.py source --inline jinsb/default_source.json
           python3 tools/make_stay.py
 
-      - name: Build jinsb (arm64e, unsigned)
-        run: |
-          set -o pipefail
-          xcodebuild -project jinsb.xcodeproj -scheme jinsb -configuration Debug -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
-            PRODUCT_BUNDLE_IDENTIFIER=com.34306.jinsb ARCHS=arm64e ONLY_ACTIVE_ARCH=NO build \
-            | tee build.log | tail -40
+      - name: Setup Apple cross toolchain (iOS SDK + Swift)
+        uses: ShintoKosei/apple-cross-action/actions/setup@v2
+        with:
+          accept-apple-sdk-license: "true"
+          enable-ios: "true"
+          install-swift: "true"
 
-      - name: Add the arm64e.x1 slice and zip the IPA
-        run: |
-          set -e
-          APP=build/Build/Products/Debug-iphoneos/jinsb.app
-          test -d "$APP"
-          rm -rf out && mkdir -p out/Payload
-          cp -R "$APP" out/Payload/
-          X=out/Payload/jinsb.app
-          cp "$X/jinsb" out/jinsb.arm64e
-          cp "$X/jinsb" out/jinsb.x1
-          python3 - out/jinsb.x1 <<'PY'
-          import sys, struct
-          p = sys.argv[1]
-          d = bytearray(open(p, 'rb').read())
-          assert struct.unpack_from('<II', d, 0) == (0xfeedfacf, 0x100000c), 'not a thin arm64 Mach-O'
-          sub = struct.unpack_from('<I', d, 8)[0]
-          assert sub & 0xffffff == 2, 'not arm64e'
-          struct.pack_into('<I', d, 8, (sub & 0xff000000) | 12)
-          open(p, 'wb').write(d)
-          PY
-          lipo -create out/jinsb.arm64e out/jinsb.x1 -output "$X/jinsb"
-          rm -f out/jinsb.arm64e out/jinsb.x1
-          (cd out && zip -qry ../jinsb-unsigned.ipa Payload)
-          ls -la jinsb-unsigned.ipa
+      - name: Build jinsb .ipa
+        id: build
+        uses: ShintoKosei/apple-cross-action/actions/build-xcodeproj@v2
+        with:
+          project-path: jinsb.xcodeproj
+          scheme: jinsb
+          target: jinsb
+          platform: ios
+          configuration: Debug
+          bundle-id: com.34306.jinsb
+          version: "1"
+          short-version: "2.6.0"
+          deployment-target: "26.5"
+          codesign-identity: adhoc
+          output-dir: dist-ios
+          ipa-out: dist-ios/jinsb-unsigned.ipa
+          create-tipa: "false"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
         with:
           name: jinsb-unsigned-ipa
-          path: jinsb-unsigned.ipa
+          path: dist-ios/*.ipa
+          if-no-files-found: error

@@ -13,16 +13,25 @@ Ye jinsb ka fork hai jisme **3-App Limit** tool add kiya gaya hai (Cyanide ke `l
 
 ## IPA kaise banega (Windows se, Mac ki zaroorat nahi)
 
-1. GitHub pe naya (private ya public) repo banao, ye folder push karo:
+Bilkul waise hi jaise AB Travel ka iOS build hota hai (`ShintoKosei/apple-cross-action`, `ubuntu-24.04`):
+
+1. GitHub pe naya repo banao, ye folder push karo:
    ```bash
    cd jinsb
-   git push https://github.com/<tum>/jinsb.git HEAD:main
+   git remote add origin https://github.com/<tum>/jinsb.git
+   git push -u origin 3app-limit
    ```
-   (agar remote set nahi hai: `git remote add origin https://github.com/<tum>/jinsb.git`)
-2. GitHub → repo → **Actions** tab → *Build unsigned IPA* → **Run workflow**.
+2. GitHub → repo → **Actions** tab → *Build unsigned IPA (jinsb + 3-App Limit)* → **Run workflow**.
 3. ~5-10 min baad **Artifacts** me `jinsb-unsigned-ipa` download karo → `jinsb-unsigned.ipa`.
 4. Windows pe **Sideloadly** (ya AltStore/SideStore) se sign karo — free Apple ID chalega —
    aur iPhone pe install karo.
+
+Notes:
+- `.github/workflows/build-ipa.yml` = apple-cross-action (zero Mac, ubuntu-24.04, AB Travel jaisa).
+- `.github/workflows/build-ipa-macos.yml` = macOS runner fallback (sirf manual dispatch).
+- `jinsb.xcodeproj` me `ARCHS = arm64e` pin kiya gaya hai (build.sh bhi yahi pass karta hai), kyunki
+  apple-cross-action ke inputs me ARCHS nahi hota.
+- Build me fail ho to log ka error line bhej do — workflow tweak kar denge.
 
 ## App me kaise use karna
 

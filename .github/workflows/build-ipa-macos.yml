@@ -1,0 +1,58 @@
+name: Build unsigned IPA (macOS fallback)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    name: jinsb unsigned IPA (macOS runner)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Prepare generated sources (default source + stay.json)
+        run: |
+          python3 tools/make_source.py source --inline jinsb/default_source.json
+          python3 tools/make_stay.py
+
+      - name: Build jinsb (arm64e, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project jinsb.xcodeproj -scheme jinsb -configuration Debug -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            PRODUCT_BUNDLE_IDENTIFIER=com.34306.jinsb ARCHS=arm64e ONLY_ACTIVE_ARCH=NO build \
+            | tee build.log | tail -40
+
+      - name: Add the arm64e.x1 slice and zip the IPA
+        run: |
+          set -e
+          APP=build/Build/Products/Debug-iphoneos/jinsb.app
+          test -d "$APP"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          X=out/Payload/jinsb.app
+          cp "$X/jinsb" out/jinsb.arm64e
+          cp "$X/jinsb" out/jinsb.x1
+          python3 - out/jinsb.x1 <<'PY'
+          import sys, struct
+          p = sys.argv[1]
+          d = bytearray(open(p, 'rb').read())
+          assert struct.unpack_from('<II', d, 0) == (0xfeedfacf, 0x100000c), 'not a thin arm64 Mach-O'
+          sub = struct.unpack_from('<I', d, 8)[0]
+          assert sub & 0xffffff == 2, 'not arm64e'
+          struct.pack_into('<I', d, 8, (sub & 0xff000000) | 12)
+          open(p, 'wb').write(d)
+          PY
+          lipo -create out/jinsb.arm64e out/jinsb.x1 -output "$X/jinsb"
+          rm -f out/jinsb.arm64e out/jinsb.x1
+          (cd out && zip -qry ../jinsb-unsigned.ipa Payload)
+          ls -la jinsb-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jinsb-unsigned-ipa-macos
+          path: jinsb-unsigned.ipa
